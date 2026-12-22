@@ -1,116 +1,70 @@
-# Zhang Gas Sensor Teacher-Student Baseline
+# FSKD 少传感器知识蒸馏
 
-This repository provides a minimal teacher-student distillation baseline for gas concentration regression on Zhang's gas sensor dataset. It only keeps the essential code: dataset loading, teacher/student model definitions, and a basic training script.
+Few-Sensor Knowledge Distillation（FSKD）把多传感器教师学习到的样本关系迁移给仅使用少量传感器的学生。训练时，教师在共享的传感器背景下评估样本差异。FSKD 依据教师关系的可靠性和学生当前的预测误差选择伙伴样本，并联合蒸馏两条关系。部署时只运行学生编码器和预测头。
 
-This repository does not include the dataset, generated results, trained weights, ablation experiments, or comparison experiments.
+![FSKD 方法总览](figures/method/figure_03.png)
 
-## Project Structure
+## 公开实验
 
-```text
-.
-├── src/
-│   ├── data.py                    # Dataset loading and preprocessing
-│   ├── model.py                   # Teacher and student model definitions
-│   └── train_teacher_student.py   # Basic teacher-student training script
-├── results/                       # Local output folder placeholder
-├── requirements.txt               # Python dependencies
-└── README.md
-```
+| 数据集 | 任务 | 输入 | 评价指标 |
+|---|---|---|---|
+| Gas Sensor Arrays in Open Sampling Settings | 10 类气体分类 | 八路参考阵列，每路 240 个一秒平均点 | 测试准确率 |
+| Gas Sensor Array under Dynamic Gas Mixtures | 乙烯–CO、乙烯–甲烷浓度回归 | 四路聚合信号，240 点窗口，采样间隔 2 秒，步长 1 点 | 平均逐气体 nRMSE |
 
-## Environment
+分类划分包含 9,808 个训练样本、3,271 个验证样本和 3,269 个测试样本。回归使用窗口末点浓度作为标签，将窗口起点分成 64 个连续组，再按 38 / 13 / 13 组划分训练、验证和测试集。回归输入的标准化统计量由训练窗覆盖的时间点计算。浓度尺度为乙烯 20 ppm、CO 533.33 ppm、甲烷 296.67 ppm。
 
-Python 3.9 or later is recommended.
+| 公开任务 | FSKD 三种子任务均值 |
+|---|---:|
+| 单路分类，16 个任务 | 80.33% |
+| 双路分类，16 个任务 | 95.06% |
+| 三路分类，16 个任务 | 97.80% |
+| 单路混合气回归，16 个任务 | 0.20055 nRMSE |
 
-```bash
-python -m venv .venv
-.venv\Scripts\activate
-pip install -r requirements.txt
-```
+单路分类的原始 32 维学生特征在 K = 10 时，测试样本与训练集近邻的类别一致性为 **76.64%**。逐任务结果和训练曲线数据见 [`results/`](results/)。
 
-If you want to train with a GPU, install the PyTorch version that matches your CUDA environment first, then install the remaining dependencies.
+## 模型与训练参数
 
-## Dataset Format
+| 参数 | 气体分类 | 混合气回归 |
+|---|---|---|
+| 编码器 | GRU / LSTM | GRU / LSTM |
+| 教师参考通道 | 8 | 4 |
+| 教师循环层 × 隐藏维度 | 2 × 64 | 2 × 64 |
+| 教师训练轮数 | 200 | 108 |
+| 教师对比损失权重、温度 | 0.1，0.1 | 0.05，0.1 |
+| 单路学生循环层 × 隐藏维度 | 1 × 32 | 1 × 32 |
+| 编码特征维度 | 32 | 32 |
+| 特征投影（输入 → 输出） | 32-32 | 32-32 |
+| 优化器、初始学习率 | Adam，0.001 | Adam，0.001 |
+| 学生学习率调度 | 每 200 轮乘 0.8 | 余弦调度，末期约为初始值的 55% |
+| 训练 batch size | 128 | 256 |
+| 关系子批次 | 64 | 64 |
+| 学生训练轮数 | 1,000 | 1,000 |
+| 监督损失 | 交叉熵 | 均方误差 |
+| 分类概率温度 | 2 | — |
+| 蒸馏权重 | 基础系数 0.3，乘以 k，前 10 轮线性预热。分类关系项另乘概率温度平方 | 基础系数 0.3，乘以 k，前 10 轮线性预热 |
+| 候选近邻与教师背景 | 8 个频谱近邻，24 个共享背景 | 8 个频谱近邻，24 个共享背景 |
+| 随机种子 | 1024、2048、4096 | 1024、2048、4096 |
 
-Use `--data-root` to specify the dataset directory. The dataset should be organized by concentration labels. Each subfolder name should contain three comma-separated target values, for example:
+**蒸馏权重倍率 k 通过网格搜索确定**，候选范围为 {0.25, 0.5, 1, 2, 4, 8}。k 的验证指标为分类准确率和回归 nRMSE。任务配置见 [`configs/tasks.json`](configs/tasks.json)。
 
-```text
-/path/to/zhang_dataset/
-├── 100,20,50/
-│   ├── sample1.txt
-│   └── sample2.txt
-├── 200,40,100/
-│   └── sample3.txt
-└── ...
-```
+## 运行
 
-Each `.txt` or `.TXT` file contains sensor response data. The current loader uses the first 4 sensor columns and resizes each sample to `--sequence-length`.
-
-## Usage
-
-Basic training command:
-
-```bash
-python src/train_teacher_student.py ^
-  --data-root "D:\path\to\zhang_dataset" ^
-  --output-dir results/basic ^
-  --teacher-epochs 100 ^
-  --student-epochs 100 ^
-  --batch-size 32
-```
-
-Quick smoke test:
+推荐 Python 3.10 或更新版本。使用 CUDA 时，请安装与本机 CUDA 驱动匹配的 PyTorch。
 
 ```bash
-python src/train_teacher_student.py ^
-  --data-root "D:\path\to\zhang_dataset" ^
-  --output-dir results/smoke ^
-  --teacher-epochs 2 ^
-  --student-epochs 2
+python -m pip install -r requirements.txt
+python run.py evaluate --task C1 --seed 1024
+python run.py evaluate --task R01 --seed 1024
+python run.py train --task C1 --seed 1024
+python plot_results.py
 ```
 
-## Training Pipeline
+`evaluate` 加载已有 FSKD 学生权重并评估公开测试集。`train` 使用已训练好的 FSKD 教师构建共享背景目标，再训练单路学生。`train-teacher` 可训练教师，生成的权重可通过 `--teacher-weights` 传给学生训练入口。`grid-search` 使用验证集选择 k。训练输出写入 `runs/`。
 
-`src/train_teacher_student.py` performs the following steps:
-
-1. Loads samples with `ZhangGasDataset`.
-2. Splits the dataset into 60% training, 20% validation, and 20% testing.
-3. Trains the teacher model with supervised MSE loss.
-4. Trains the student model after the teacher is trained.
-5. Uses both supervised label loss and teacher prediction distillation loss for student training.
-6. Saves model weights and test metrics to the output directory.
-
-The output directory contains:
-
-```text
-results/basic/
-├── teacher.pt
-├── student.pt
-└── metrics.json
-```
-
-## Main Arguments
-
-- `--data-root`: Path to the dataset directory. Required.
-- `--output-dir`: Output directory. Default: `results/basic`.
-- `--sequence-length`: Input sequence length. Default: `200`.
-- `--batch-size`: Batch size. Default: `32`.
-- `--teacher-epochs`: Number of teacher training epochs. Default: `100`.
-- `--student-epochs`: Number of student training epochs. Default: `100`.
-- `--teacher-dim`: Hidden dimension of the teacher model. Default: `64`.
-- `--student-dim`: Hidden dimension of the student model. Default: `32`.
-- `--rnn-type`: Recurrent backbone type, either `gru` or `lstm`. Default: `gru`.
-- `--distill-alpha`: Weight of the teacher prediction distillation loss. Default: `0.5`.
-
-## Notes
-
-This is a clean minimal release. It does not include:
-
-- Ablation experiments
-- Comparison experiments
-- Top-k / Top-50 experiments
-- Hyperparameter grid search scripts
-- Paper table generation scripts
-- Original dataset files
-- Trained model checkpoints
-
-To reproduce results, prepare the dataset locally and adjust the number of epochs and model parameters as needed.
+| 路径 | 内容 |
+|---|---|
+| [`fskd/`](fskd/) | 公开数据处理、模型和 FSKD 关系蒸馏实现 |
+| [`data/`](data/) | 公开输入、划分索引和回归标准化记录。分类输入 `x_data.npy.gz` 由数据加载器直接读取 |
+| [`checkpoints/`](checkpoints/) | FSKD 教师与学生权重 |
+| [`results/`](results/) | 分类、回归、局部类别一致性和学习曲线 |
+| [`figures/`](figures/) | 方法图与公开结果图 |
